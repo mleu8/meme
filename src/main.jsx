@@ -745,22 +745,10 @@ function App() {
 
     captureInProgressRef.current = true;
     setCaptureBusy(true);
-    setMemeNotice('Hold your pose — capturing in 3 seconds.');
-    setCountdown(3);
-    let remaining = 3;
-    countdownRef.current = window.setInterval(() => {
-      remaining -= 1;
-      if (remaining <= 0) {
-        clearInterval(countdownRef.current);
-        countdownRef.current = null;
-        setCountdown(null);
-        setFlash(true);
-        window.setTimeout(() => setFlash(false), 180);
-        finishMemeCapture(label, meme);
-      } else {
-        setCountdown(remaining);
-      }
-    }, 1000);
+    setMemeNotice('Capturing your photo…');
+    setFlash(true);
+    window.setTimeout(() => setFlash(false), 180);
+    finishMemeCapture(label, meme);
   };
 
   const handleLiveMemeLoad = useCallback(source => {
