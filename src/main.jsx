@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import ml5 from 'ml5';
+import excitedMeme from '../memeimages/excited.jpg';
+import excitedMemeTwo from '../memeimages/excited 2.jpeg';
 import {
   Camera, Check, ChevronRight, Download, RefreshCw, Sparkles,
   TriangleAlert
@@ -34,7 +36,7 @@ const MEME_FILES = {
   angry: ['angry-01.jpeg', 'angry-02.png'],
   awkward: ['awkward.jpg'],
   disgusted: ['disgusted-01.jpg', 'disgusted-02.jpeg'],
-  excited: ['excited-wow.svg', 'excited-stars.svg'],
+  excited: [excitedMeme, excitedMemeTwo],
   happy: ['happy-01.jpg', 'happy-02.jpeg'],
   sad: ['sad-01.webp', 'sad-02.jpeg'],
   scared: ['scared-01.png', 'scared-02.jpg', 'scared-03.jpg'],
@@ -44,7 +46,6 @@ const MEME_FILES = {
   tired: ['tired-01.jpeg', 'tired-02.gif', 'tired-03.jpeg']
 };
 const MEME_BASE = `${import.meta.env.BASE_URL}memeimages/`;
-const EXCITED_MEME_BASE = `${import.meta.env.BASE_URL}memes/`;
 const TRAINING_COUNT = 4;
 const MEME_COUNT = 4;
 const PREDICTION_WINDOW_MS = 700;
@@ -83,8 +84,8 @@ const selectMeme = (emotion) => {
   const files = MEME_FILES[emotion] || [];
   if (!files.length) return '';
   const file = files[Math.floor(Math.random() * files.length)];
-  const base = emotion === 'excited' ? EXCITED_MEME_BASE : MEME_BASE;
-  return `${base}${encodeURIComponent(file).replace(/%2F/g, '/')}`;
+  if (emotion === 'excited') return file;
+  return `${MEME_BASE}${encodeURIComponent(file).replace(/%2F/g, '/')}`;
 };
 
 const downloadStrip = (photos, includeMemes = true) => {
