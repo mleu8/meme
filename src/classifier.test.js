@@ -61,3 +61,17 @@ test('classifier reports uncertainty for ambiguous or out-of-range expressions',
   assert.equal(predictExpression(happy, ambiguous).state, 'uncertain');
   assert.equal(predictExpression(happy.map(value => value + 5), outOfRange).state, 'uncertain');
 });
+
+test('all accumulated emotions stay classified when training session sizes differ', () => {
+  const manyHappySessions = Array.from({ length: 60 }, () => ({
+    label: 'happy',
+    features: happy
+  }));
+  const classifier = trainClassifier([
+    ...manyHappySessions,
+    { label: 'sad', features: serious }
+  ]);
+
+  assert.deepEqual(classifier.classes.map(item => item.label).sort(), ['happy', 'sad']);
+  assert.equal(predictExpression(serious, classifier).label, 'sad');
+});

@@ -1,7 +1,6 @@
 export const TRAINING_DATA_STORAGE_KEY = 'purrception-training-data-v1';
-export const TRAINING_DATA_TTL_MS = 24 * 60 * 60 * 1000;
 
-export const isActiveTrainingExample = (example, allowedLabels, now = Date.now()) => (
+export const isValidTrainingExample = (example, allowedLabels, now = Date.now()) => (
   example !== null
   && typeof example === 'object'
   && allowedLabels.includes(example.label)
@@ -10,7 +9,6 @@ export const isActiveTrainingExample = (example, allowedLabels, now = Date.now()
   && example.features.every(value => typeof value === 'number' && Number.isFinite(value))
   && Number.isSafeInteger(example.capturedAt)
   && example.capturedAt <= now
-  && now - example.capturedAt < TRAINING_DATA_TTL_MS
 );
 
 export const saveTrainingExamples = (examples, storage) => {
@@ -22,6 +20,11 @@ export const saveTrainingExamples = (examples, storage) => {
   }
   store.setItem(TRAINING_DATA_STORAGE_KEY, JSON.stringify(examples));
 };
+
+export const appendTrainingExamples = (existingExamples, newExamples, allowedLabels, now = Date.now()) => [
+  ...existingExamples.filter(example => isValidTrainingExample(example, allowedLabels, now)),
+  ...newExamples.filter(example => isValidTrainingExample(example, allowedLabels, now))
+];
 
 export const loadTrainingExamples = (allowedLabels, now = Date.now(), storage) => {
   let store;
@@ -37,7 +40,7 @@ export const loadTrainingExamples = (allowedLabels, now = Date.now(), storage) =
   }
 
   const examples = storedExamples.filter(example =>
-    isActiveTrainingExample(example, allowedLabels, now)
+    isValidTrainingExample(example, allowedLabels, now)
   );
   if (examples.length !== storedExamples.length) {
     try {

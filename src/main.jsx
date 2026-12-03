@@ -7,12 +7,12 @@ import {
 } from 'lucide-react';
 import { extractFaceFeatures, predictExpression, trainClassifier } from './classifier.js';
 import {
-  isActiveTrainingExample, loadTrainingExamples, saveTrainingExamples,
-  TRAINING_DATA_STORAGE_KEY, TRAINING_DATA_TTL_MS
+  appendTrainingExamples, loadTrainingExamples, saveTrainingExamples,
+  TRAINING_DATA_STORAGE_KEY
 } from './trainingStorage.js';
 import './styles.css';
 
-const EMOTIONS = ['angry', 'disgusted', 'happy', 'sad', 'scared', 'serious', 'shocked', 'stressed', 'tired'];
+const EMOTIONS = ['angry', 'disgusted', 'excited', 'happy', 'sad', 'scared', 'serious', 'shocked', 'stressed', 'tired'];
 const trainingStorageWarningFor = issue => issue === 'cleanup'
   ? 'Expired training measurements could not be deleted. Clear this site’s data in your browser settings.'
   : 'Saved training measurements could not be read. New points may not be available to future participants.';
@@ -20,6 +20,7 @@ const EMOTION_META = {
   angry: { prompt: 'Give us your angry face', color: '#a84632', emoji: '↯' },
   awkward: { prompt: 'Show us your awkward face', color: '#76638e', emoji: '⌁' },
   disgusted: { prompt: 'Make your most disgusted face', color: '#617b52', emoji: '◌' },
+  excited: { prompt: 'Show us your excited face', color: '#c45d80', emoji: '✦' },
   happy: { prompt: 'Show us your happy face', color: '#a77b19', emoji: '☺' },
   sad: { prompt: 'Show us your sad face', color: '#4f7490', emoji: '☹' },
   scared: { prompt: 'Give us your scared face', color: '#596c9a', emoji: '◉' },
@@ -33,6 +34,7 @@ const MEME_FILES = {
   angry: ['angry-01.jpeg', 'angry-02.png'],
   awkward: ['awkward.jpg'],
   disgusted: ['disgusted-01.jpg', 'disgusted-02.jpeg'],
+  excited: ['excited-wow.svg', 'excited-stars.svg'],
   happy: ['happy-01.jpg', 'happy-02.jpeg'],
   sad: ['sad-01.webp', 'sad-02.jpeg'],
   scared: ['scared-01.png', 'scared-02.jpg', 'scared-03.jpg'],
@@ -42,6 +44,7 @@ const MEME_FILES = {
   tired: ['tired-01.jpeg', 'tired-02.gif', 'tired-03.jpeg']
 };
 const MEME_BASE = `${import.meta.env.BASE_URL}memeimages/`;
+const EXCITED_MEME_BASE = `${import.meta.env.BASE_URL}memes/`;
 const TRAINING_COUNT = 4;
 const MEME_COUNT = 4;
 const PREDICTION_WINDOW_MS = 700;
@@ -80,7 +83,8 @@ const selectMeme = (emotion) => {
   const files = MEME_FILES[emotion] || [];
   if (!files.length) return '';
   const file = files[Math.floor(Math.random() * files.length)];
-  return `${MEME_BASE}${encodeURIComponent(file).replace(/%2F/g, '/')}`;
+  const base = emotion === 'excited' ? EXCITED_MEME_BASE : MEME_BASE;
+  return `${base}${encodeURIComponent(file).replace(/%2F/g, '/')}`;
 };
 
 const downloadStrip = (photos, includeMemes = true) => {
@@ -223,7 +227,7 @@ function App() {
   const trainingIndex = trainingPhotos.length;
   const currentEmotion = selectedEmotions[trainingIndex];
   const totalTraining = trainingPhotos.length;
-  const modelReady = classifierReady && trainingPhotos.length === TRAINING_COUNT;
+  const modelReady = classifierReady;
   const availableEmotions = classifierRef.current?.classes.map(item => item.label) || [];
   const persistTrainingData = useCallback(examples => {
     try {
@@ -606,18 +610,36 @@ function App() {
         return;
       }
       const capturedAt = Date.now();
-      const rows = samples.map(features => ({ label: currentEmotion, features, capturedAt }));
-      const nextTrainingData = [
-        ...trainingData.filter(example => isActiveTrainingExample(example, EMOTIONS, capturedAt)),
-        ...rows
-      ];
+      const sessionId = window.crypto?.randomUUID
+        ? window.crypto.randomUUID()
+        : `${capturedAt}-${Math.random().toString(36).slice(2)}`;
+      const rows = samples.map(features => ({
+        label: currentEmotion,
+        features,
+        capturedAt,
+        sessionId
+      }));
+      const latestTrainingStorage = loadTrainingExamples(EMOTIONS);
+      if (latestTrainingStorage.error) {
+        console.error('Could not reload cumulative training measurements before appending.', latestTrainingStorage.error);
+        setTrainingStorageWarning(trainingStorageWarningFor(latestTrainingStorage.issue));
+      }
+      const existingExamples = latestTrainingStorage.issue === 'read'
+        ? trainingData
+        : latestTrainingStorage.examples;
+      const nextTrainingData = appendTrainingExamples(
+        existingExamples,
+        rows,
+        EMOTIONS,
+        capturedAt
+      );
       setTrainingData(nextTrainingData);
       persistTrainingData(nextTrainingData);
       setTrainingPhotos(current => [...current, { photo, label: currentEmotion }]);
       setTrainingCaptureStatus('complete');
       trainingSampleBufferRef.current = [];
-      if (trainingPhotos.length + 1 >= TRAINING_COUNT) {
-        setNotice('All four training photos are ready. Your examples are saved with this browser’s training data.');
+      if (trainingPhotos.length + 1 >= selectedEmotions.length) {
+        setNotice('Your selected training photos are ready. Your examples are saved with this browser’s shared training data.');
         setScreen('trainingComplete');
       }
     } catch {
@@ -641,6 +663,27 @@ function App() {
   }, [initialTrainingStorage]);
 
   useEffect(() => {
+    const trainingCounts = EMOTIONS.map(emotion => {
+      const examples = trainingData.filter(example => example.label === emotion);
+      const sessions = new Set(examples.map(example => example.sessionId || example.capturedAt));
+      const status = examples.length ? 'UNLOCKED' : 'LOCKED';
+      return {
+        emotion,
+        examples: examples.length,
+        sessions: sessions.size,
+        status
+      };
+    });
+    const globalTrainingStatus = trainingCounts.map(({ emotion, examples, sessions, status }) => (
+      `${emotion[0].toUpperCase()}${emotion.slice(1)}: ${status} - ${sessions} training sessions - ${examples} samples`
+    ));
+    const totalSessions = trainingCounts.reduce((total, item) => total + item.sessions, 0);
+    console.info(
+      `GLOBAL TRAINING STATUS\n${globalTrainingStatus.join('\n')}\nTotal training sessions: ${totalSessions}\nTotal samples available to Meme Booth: ${trainingData.length}`
+    );
+  }, [trainingData]);
+
+  useEffect(() => {
     const handleStorage = event => {
       if (event.key !== TRAINING_DATA_STORAGE_KEY && event.key !== null) return;
       const result = loadTrainingExamples(EMOTIONS);
@@ -655,32 +698,6 @@ function App() {
     window.addEventListener('storage', handleStorage);
     return () => window.removeEventListener('storage', handleStorage);
   }, []);
-
-  useEffect(() => {
-    if (!trainingData.length) return undefined;
-    const firstExpiry = trainingData.reduce(
-      (earliest, example) => Math.min(earliest, example.capturedAt + TRAINING_DATA_TTL_MS),
-      Infinity
-    );
-    const removeExpiredExamples = () => {
-      const now = Date.now();
-      const remaining = trainingData.filter(example => isActiveTrainingExample(example, EMOTIONS, now));
-      if (remaining.length === trainingData.length) return;
-      setTrainingData(remaining);
-      persistTrainingData(remaining);
-    };
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') removeExpiredExamples();
-    };
-    const timer = window.setTimeout(removeExpiredExamples, Math.max(0, firstExpiry - Date.now()) + 1);
-    window.addEventListener('focus', removeExpiredExamples);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener('focus', removeExpiredExamples);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-    };
-  }, [persistTrainingData, trainingData]);
 
   const finishMemeCapture = (label, meme) => {
     try {
@@ -811,11 +828,16 @@ function App() {
       onExit={() => { setHasConsent(false); setScreen('declined'); }}
     />}
     {screen === 'declined' && <DeclinedScreen onReturn={() => setScreen('intro')} />}
-    {screen === 'selection' && <TrainingSelection {...{ selectedEmotions, toggleEmotion }} onContinue={() => setScreen('trainingIntro')} />}
+    {screen === 'selection' && <TrainingSelection
+      {...{ selectedEmotions, toggleEmotion }}
+      canUseModel={modelReady}
+      onContinue={() => setScreen('trainingIntro')}
+      onEnterMemeBooth={enterMemeBooth}
+    />}
     {screen === 'trainingIntro' && <InstructionScreen
       eyebrow="stage two / train the model"
       heading="Train the model"
-      text="The model learns from live facial measurements. Examples are saved in this browser for up to 24 hours and can train future participants’ sessions."
+      text="The model learns from live facial measurements. Examples are saved in this browser’s shared dataset and can train future participants’ sessions."
       steps={[
         'Follow each prompt and hold the expression shown.',
         'Capture starts at 2; keep holding until it finishes.',
@@ -830,11 +852,11 @@ function App() {
       cameraError, startCamera, videoRef, enterMemeBooth, notice, modelReady,
       faceMeshReady, trainingCaptureStatus, reset
     }} />}
-    {screen === 'trainingComplete' && <TransitionScreen heading="Training Complete" text="Your measurements joined the local classifier, along with unexpired examples saved by earlier participants on this browser. Now let’s see how it reads a new expression." button="Enter the Meme Booth" onClick={enterMemeBooth} photos={trainingPhotos} onDownload={() => downloadStrip(trainingPhotos, false)} />}
+    {screen === 'trainingComplete' && <TransitionScreen heading="Training Complete" text="Your measurements joined the shared classifier, along with samples contributed by earlier participants on this browser. Now let’s see how it reads a new expression." button="Enter the Meme Booth" onClick={enterMemeBooth} photos={trainingPhotos} onDownload={() => downloadStrip(trainingPhotos, false)} />}
     {screen === 'memeIntro' && <InstructionScreen
       eyebrow="stage three / try the meme booth"
       heading="Try the meme booth"
-      text="The trained model can use unexpired examples saved by consenting participants on this browser, including categories you skipped. It may show “Uncertain” when no category is a confident match; its reading may differ from how you actually feel."
+      text="The trained model uses all samples saved by consenting participants on this browser, including categories you skipped. It may show “Uncertain” when no category is a confident match; its reading may differ from how you actually feel."
       steps={[
         'Make an expression and watch the matching meme change beside your live camera view.',
         'Adjust your expression to see how the model responds.',
@@ -911,8 +933,8 @@ function HowItWorksScreen({ onContinue }) {
     {
       icon: Camera,
       title: 'Train the model',
-      text: 'Choose four expressions and hold each pose while the camera learns from facial measurements.',
-      detail: '4 guided training shots'
+      text: 'Choose up to four expressions and hold each pose while the camera learns from facial measurements.',
+      detail: '1-4 guided training shots'
     },
     {
       icon: Sparkles,
@@ -962,8 +984,8 @@ function ConsentScreen({ onAgree, onExit }) {
     <p className="consent-lead">The camera analyzes live expressions for training. Labeled facial measurements train the model; separate still photos make your strip.</p>
     <div className="consent-summary">
       <div><h2>What is collected</h2><p>Labeled facial measurements and up to four training and four meme-booth photos.</p></div>
-      <div><h2>Where it stays</h2><p>Measurements stay in this browser’s local storage for 24 hours. They are not uploaded to an app server.</p></div>
-      <div><h2>How to clear it</h2><p>Photos clear for each new participant. Measurements expire after 24 hours; clear sooner in browser site-data settings.</p></div>
+      <div><h2>Where it stays</h2><p>Measurements stay in this browser’s local storage until cleared in browser site-data settings. They are not uploaded to an app server.</p></div>
+      <div><h2>How to clear it</h2><p>Photos clear for each new participant. Measurements remain available to future participants until you clear this site’s data.</p></div>
     </div>
     <details className="consent-full-terms">
       <summary>Read full Terms &amp; Conditions</summary>
@@ -972,9 +994,9 @@ function ConsentScreen({ onAgree, onExit }) {
         <p>During the first training step, the camera analyzes live images of you as you follow expression prompts. FaceMesh processes live camera frames into normalized facial-landmark measurements. Those labeled measurements train the classifier. A separate final still image is captured for your photo strip; still-image pixels are not model input.</p>
         <h2>Data, access and deletion</h2>
         <ul>
-          <li><strong>Processing and storage:</strong> Camera frames are processed in this browser. Labeled facial-landmark measurements (not face images) are saved in this browser’s local storage for up to 24 hours after capture and used to train the classifier for later participants on this browser. The app does not upload measurements to an application server. Training and meme-booth still photos are held separately in page memory for the current participant’s strips, are not classifier input, and clear when starting another participant or closing the page.</li>
+          <li><strong>Processing and storage:</strong> Camera frames are processed in this browser. Labeled facial-landmark measurements (not face images) are saved cumulatively in this browser’s local storage and used to train the classifier for later participants on this browser until you clear this site’s data. The app does not upload measurements to an application server. Training and meme-booth still photos are held separately in page memory for the current participant’s strips, are not classifier input, and clear when starting another participant or closing the page.</li>
           <li><strong>Who can access it:</strong> Measurements are available to this site in the same browser profile and may be accessible to someone with access to that profile or its site data. They are not shared across browsers or devices. This project has no participant accounts or app backend. A downloaded photo strip is a file on your device.</li>
-          <li><strong>When it is cleared:</strong> Measurements expire 24 hours after capture and expired examples are not loaded or used. While this page is open, it removes expired entries automatically. If the page is closed at expiry, the browser cannot run cleanup code; expired entries are removed the next time this site is opened. You can clear them sooner in browser site-data settings. “Start another participant” clears photos and results but keeps unexpired measurements. The app does not delete downloaded photo strips.</li>
+          <li><strong>When it is cleared:</strong> Measurements remain in this browser’s local storage across participants and page refreshes until you clear them in browser site-data settings. “Start another participant” clears only current photos and results. The app does not delete downloaded photo strips.</li>
         </ul>
         <p className="consent-unknown"><strong>Third-party services:</strong> The project loads ml5/MediaPipe dependencies. The repository does not establish what network or hosting logs those providers retain, or who can access them. No participant images or landmark measurements are sent by the app to an application server. Confirm provider and hosting practices before public use.</p>
         <p>Predictions interpret visible expressions and may not reflect how you actually feel. Expression labels describe the face performed for the camera, not your actual feelings.</p>
@@ -986,7 +1008,7 @@ function ConsentScreen({ onAgree, onExit }) {
     </ol>
     <label className="consent-checkbox">
       <input type="checkbox" checked={checked} onChange={event => setChecked(event.target.checked)} />
-      <span>I consent to live camera analysis and capture of my training photos, and to saving my labeled facial measurements in this browser for up to 24 hours so they can train future participants’ sessions.</span>
+      <span>I consent to live camera analysis and capture of my training photos, and to saving my labeled facial measurements cumulatively in this browser so they can train future participants’ sessions until this site’s data is cleared.</span>
     </label>
     <div className="consent-actions">
       <button className="button yellow" onClick={onAgree} disabled={!checked}>I agree — continue to training</button>
@@ -1004,18 +1026,18 @@ function DeclinedScreen({ onReturn }) {
   </section>;
 }
 
-function TrainingSelection({ selectedEmotions, toggleEmotion, onContinue }) {
+function TrainingSelection({ selectedEmotions, toggleEmotion, onContinue, canUseModel, onEnterMemeBooth }) {
   return <section className="booth-page selection-page">
     <header className="selection-heading">
       <div className="eyebrow"><span className="eyebrow-dot" /> step 2 · training</div>
-      <h1>Pick four <em>expressions.</em></h1>
-      <p>Choose the faces you’ll make for the camera. Your labeled measurements join unexpired examples saved by earlier participants on this browser.</p>
+      <h1>Pick up to four <em>expressions.</em></h1>
+      <p>Choose the faces you’ll make for the camera. Your labeled measurements join the shared dataset saved by earlier participants on this browser.</p>
     </header>
     <div className="selection-layout">
       <aside className="selection-notes">
         <h2>Before the camera</h2>
         <ol className="instruction-steps selection-steps">
-          <li>Choose four different expressions.</li>
+          <li>Choose one to four different expressions.</li>
           <li>Follow each prompt and hold your face while it captures.</li>
           <li>The model learns from measurements; photos are saved separately for your strip.</li>
         </ol>
@@ -1025,7 +1047,8 @@ function TrainingSelection({ selectedEmotions, toggleEmotion, onContinue }) {
         <EmotionPicker {...{ selectedEmotions, toggleEmotion }} />
         <div className="selection-footer">
           <b>{selectedEmotions.length} of 4 chosen</b>
-          {selectedEmotions.length === TRAINING_COUNT && <button className="button yellow" onClick={onContinue}>Continue to training <ChevronRight size={17} /></button>}
+          {selectedEmotions.length > 0 && <button className="button yellow" onClick={onContinue}>Continue to training <ChevronRight size={17} /></button>}
+          {canUseModel && <button className="button dark" onClick={onEnterMemeBooth}>Use Meme Booth without training <ChevronRight size={17} /></button>}
         </div>
       </div>
     </div>
@@ -1094,8 +1117,8 @@ function TrainingBooth(props) {
     startCamera, videoRef, enterMemeBooth, notice, modelReady, faceMeshReady,
     trainingCaptureStatus, reset
   } = props;
-  const choosing = selectedEmotions.length < TRAINING_COUNT;
-  const complete = trainingPhotos.length === TRAINING_COUNT;
+  const choosing = selectedEmotions.length === 0;
+  const complete = trainingPhotos.length >= selectedEmotions.length;
   const statusLabel = trainingCaptureStatus === 'capturing'
     ? 'Capturing training examples'
     : trainingCaptureStatus === 'complete' ? 'Capture complete' : '';
@@ -1106,17 +1129,17 @@ function TrainingBooth(props) {
       <div className="training-camera-column">
         <BoothCamera {...props}>
           <div className="booth-prompt">
-            <span style={{ '--emotion-color': EMOTION_META[currentEmotion]?.color }}>training photo {trainingIndex + 1} of 4</span>
+            <span style={{ '--emotion-color': EMOTION_META[currentEmotion]?.color }}>training photo {trainingIndex + 1} of {selectedEmotions.length}</span>
             <strong>{complete ? 'Training complete!' : EMOTION_META[currentEmotion].prompt}</strong>
-            <small>{complete ? 'Your four training photos are ready.' : 'Follow the prompt and hold your pose.'}</small>
+            <small>{complete ? 'Your selected training photos are ready.' : 'Follow the prompt and hold your pose.'}</small>
           </div>
         </BoothCamera>
         <div className="training-photo-progress">
-          <div className="training-photo-progress-status" role="group" aria-label={`${trainingPhotos.length} of ${TRAINING_COUNT} training photos captured`}>
+          <div className="training-photo-progress-status" role="group" aria-label={`${trainingPhotos.length} of ${selectedEmotions.length} training photos captured`}>
             <div className="progress-dots" aria-hidden="true">{selectedEmotions.map((label, index) =>
               <i key={label} className={index < trainingPhotos.length ? 'on' : ''} style={{ '--dot': EMOTION_META[label].color }} />
             )}</div>
-            <span className="meme-progress">{trainingPhotos.length} / {TRAINING_COUNT} photos captured</span>
+            <span className="meme-progress">{trainingPhotos.length} / {selectedEmotions.length} photos captured</span>
           </div>
           {complete && <><h2 className="thank-you">Your expressions are trained.</h2><div className="strip-actions"><button className="button dark" onClick={enterMemeBooth}>Start posing freely <ChevronRight size={17} /></button><button className="button cream dark-text" onClick={reset}><RefreshCw size={16} /> Start another participant</button></div></>}
         </div>
@@ -1133,14 +1156,14 @@ function TrainingBooth(props) {
         </div>
       </div>
     </div>}
-    {choosing && <div className="selection-footer"><b>{selectedEmotions.length} of 4 emotions selected</b><span>Pick four different labels to unlock the training camera.</span></div>}
+    {choosing && <div className="selection-footer"><b>{selectedEmotions.length} of 4 emotions selected</b><span>Choose at least one label to start training.</span></div>}
     {notice && <p className="notice" role="status" aria-live="polite">{notice}</p>}
     {modelReady && <div className="model-panel"><div><b>Local model updated</b><p>Your measurements joined the examples saved in this browser. The Meme Booth compares expressions with the accumulated examples.</p></div><button className="button dark" onClick={enterMemeBooth}>Continue <ChevronRight size={16} /></button></div>}
   </section>;
 }
 
 function EmotionPicker({ selectedEmotions, toggleEmotion }) {
-  return <div className="emotion-picker">  <div className="picker-heading"><div><b>Choose four training emotions</b><p>Select four buttons. Your choices will stay highlighted.</p></div><span>{selectedEmotions.length}/4</span></div><div className="emotion-grid">{EMOTIONS.map(emotion => {
+  return <div className="emotion-picker">  <div className="picker-heading"><div><b>Choose up to four training emotions</b><p>Select one to four buttons. Your choices will stay highlighted.</p></div><span>{selectedEmotions.length}/4</span></div><div className="emotion-grid">{EMOTIONS.map(emotion => {
     const selected = selectedEmotions.includes(emotion);
     return <button key={emotion} className={`emotion-option ${selected ? 'selected' : ''}`} onClick={() => toggleEmotion(emotion)} disabled={!selected && selectedEmotions.length >= TRAINING_COUNT} aria-pressed={selected} style={{ '--emotion-color': EMOTION_META[emotion].color }}><span className="emotion-emoji">{EMOTION_META[emotion].emoji}</span><span>{emotion}</span>{selected && <Check size={16} />}</button>;
   })}</div></div>;

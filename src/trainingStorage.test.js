@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  appendTrainingExamples,
+  isValidTrainingExample,
   loadTrainingExamples,
   saveTrainingExamples,
-  TRAINING_DATA_STORAGE_KEY,
-  TRAINING_DATA_TTL_MS
+  TRAINING_DATA_STORAGE_KEY
 } from './trainingStorage.js';
 
 const createStorage = initialValue => {
@@ -39,39 +40,60 @@ test('saves measurements that can be loaded again', () => {
   assert.equal(result.error, null);
 });
 
-test('loads unexpired examples and removes expired or unsupported entries', () => {
+test('appends contributors to the existing global emotion dataset', () => {
+  const now = 1_800_000_000_000;
+  const firstHappySession = example('happy', now - 1000);
+  const sadSession = example('sad', now - 500);
+  const secondHappySession = example('happy', now);
+  const existing = [firstHappySession, sadSession];
+  const next = appendTrainingExamples(
+    existing,
+    [secondHappySession],
+    ['happy', 'sad', 'excited', 'scared'],
+    now
+  );
+  const storage = createStorage(null);
+
+  saveTrainingExamples(next, storage);
+  const result = loadTrainingExamples(['happy', 'sad', 'excited', 'scared'], now, storage);
+
+  assert.deepEqual(result.examples, [firstHappySession, sadSession, secondHappySession]);
+});
+
+test('loads old training samples and removes unsupported entries', () => {
   const now = 1_800_000_000_000;
   const recent = example('happy', now - 1000);
+  const old = example('sad', now - 90 * 24 * 60 * 60 * 1000);
   const storage = createStorage(JSON.stringify([
     recent,
-    example('sad', now - TRAINING_DATA_TTL_MS),
+    old,
     example('awkward', now - 1000)
   ]));
 
   const result = loadTrainingExamples(['happy', 'sad'], now, storage);
 
-  assert.deepEqual(result.examples, [recent]);
+  assert.deepEqual(result.examples, [recent, old]);
   assert.equal(result.error, null);
-  assert.deepEqual(JSON.parse(storage.value), [recent]);
+  assert.deepEqual(JSON.parse(storage.value), [recent, old]);
 });
 
-test('removes the saved record when all examples have expired', () => {
+test('keeps previously saved training samples available after long periods', () => {
   const now = 1_800_000_000_000;
-  const storage = createStorage(JSON.stringify([
-    example('happy', now - TRAINING_DATA_TTL_MS - 1)
-  ]));
+  const old = example('happy', now - 365 * 24 * 60 * 60 * 1000);
+  const storage = createStorage(JSON.stringify([old]));
 
   const result = loadTrainingExamples(['happy'], now, storage);
 
-  assert.deepEqual(result.examples, []);
-  assert.equal(storage.value, null);
+  assert.deepEqual(result.examples, [old]);
+  assert.deepEqual(JSON.parse(storage.value), [old]);
+  assert.equal(isValidTrainingExample(old, ['happy'], now), true);
 });
 
-test('reports cleanup failures while still excluding expired measurements', () => {
+test('reports cleanup failures while excluding invalid measurements', () => {
   const now = 1_800_000_000_000;
   const recent = example('happy', now - 1000);
   const storage = {
-    getItem: () => JSON.stringify([recent, example('sad', now - TRAINING_DATA_TTL_MS - 1)]),
+    getItem: () => JSON.stringify([recent, { ...example('sad', now), features: [0.1] }]),
     setItem: () => { throw new Error('storage is unavailable'); },
     removeItem: () => {}
   };
